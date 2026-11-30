@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "clusterPrefix": "V-CER-C",
+  "updatedAt": "2026-11-28T03:36:48Z",
+  "count": 8,
+  "byDlc": {
+    "EXPANSION1_ID": [
+      26,
+      69,
+      368,
+      1182,
+      2117,
+      2349,
+      5756,
+      7019
+    ]
+  }
+}
