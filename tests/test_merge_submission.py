@@ -54,6 +54,22 @@ def write_shard(root, prefix, seeds, updated_at="2026-01-01T00:00:00Z"):
         "count": len(seeds),
         "seeds": seeds,
     }
+    path = os.path.join(data_dir, f"{prefix}.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False)
+    return path
+
+
+def write_gz_shard(root, prefix, seeds, updated_at="2026-01-01T00:00:00Z"):
+    data_dir = os.path.join(root, "data")
+    os.makedirs(data_dir, exist_ok=True)
+    doc = {
+        "schemaVersion": 1,
+        "clusterPrefix": prefix,
+        "updatedAt": updated_at,
+        "count": len(seeds),
+        "seeds": seeds,
+    }
     path = os.path.join(data_dir, f"{prefix}.json.gz")
     with gzip.open(path, "wt", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False)
@@ -160,7 +176,7 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(result["merged"], 1)
         self.assertEqual(before, (sha(path), sha(os.path.join(self.root, "manifest.json"))))
 
-    def test_new_seed_writes_gzip_only(self):
+    def test_new_seed_writes_plain_json(self):
         seed = make_seed(seed=1)
         write_shard(self.root, "S-FRZ", [seed])
         ms.rebuild_manifest(self.root)
@@ -170,14 +186,13 @@ class MergeTests(unittest.TestCase):
 
         self.assertTrue(result["ok"])
         self.assertEqual(result["added"], 1)
-        self.assertTrue(os.path.isfile(os.path.join(self.root, "data", "S-FRZ.json.gz")))
-        self.assertFalse(os.path.isfile(os.path.join(self.root, "data", "S-FRZ.json")))
+        self.assertTrue(os.path.isfile(os.path.join(self.root, "data", "S-FRZ.json")))
+        self.assertFalse(os.path.isfile(os.path.join(self.root, "data", "S-FRZ.json.gz")))
 
         with open(os.path.join(self.root, "manifest.json"), encoding="utf-8") as f:
             manifest = json.load(f)
         item = manifest["clusters"][0]
-        self.assertEqual(item["file"], "data/S-FRZ.json.gz")
-        self.assertEqual(item["gzipFile"], "data/S-FRZ.json.gz")
+        self.assertEqual(item["file"], "data/S-FRZ.json")
         self.assertEqual(manifest["totalSeeds"], 2)
 
     def test_blacklisted_seed_rejected(self):
@@ -207,8 +222,8 @@ class MergeTests(unittest.TestCase):
         result = ms.merge_submission(self.root, payload, allow_bad_seeds=True)
         self.assertTrue(result["ok"])
         self.assertEqual(result["purgedGood"], 1)
-        doc = json.load(gzip.open(os.path.join(self.root, "data", "S-FRZ.json.gz"), "rt",
-                                  encoding="utf-8"))
+        with open(os.path.join(self.root, "data", "S-FRZ.json"), encoding="utf-8") as f:
+            doc = json.load(f)
         self.assertEqual([s["seed"] for s in doc["seeds"]], [1])
 
     def test_corrupt_bad_file_raises(self):
@@ -228,20 +243,16 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(first["updatedAt"], second["updatedAt"])
         self.assertEqual(before, sha(path))
 
-    def test_legacy_plain_shard_migrated(self):
+    def test_legacy_gzip_shard_migrated(self):
         seed = make_seed(seed=1)
         data_dir = os.path.join(self.root, "data")
-        os.makedirs(data_dir)
-        plain = os.path.join(data_dir, "S-FRZ.json")
-        with open(plain, "w", encoding="utf-8") as f:
-            json.dump({"schemaVersion": 1, "clusterPrefix": "S-FRZ",
-                       "updatedAt": "2026-01-01T00:00:00Z", "count": 1, "seeds": [seed]}, f)
+        gz_path = write_gz_shard(self.root, "S-FRZ", [seed])
 
         manifest = ms.rebuild_manifest(self.root)
 
-        self.assertFalse(os.path.exists(plain))
-        self.assertTrue(os.path.isfile(os.path.join(data_dir, "S-FRZ.json.gz")))
-        self.assertEqual(manifest["clusters"][0]["file"], "data/S-FRZ.json.gz")
+        self.assertFalse(os.path.exists(gz_path))
+        self.assertTrue(os.path.isfile(os.path.join(data_dir, "S-FRZ.json")))
+        self.assertEqual(manifest["clusters"][0]["file"], "data/S-FRZ.json")
         self.assertEqual(manifest["totalSeeds"], 1)
 
 

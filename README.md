@@ -15,10 +15,15 @@
 ```text
 ONI-Seed-DB/
 ├── CHANGELOG.md                          # 数据、脚本与工作流的变更记录
+├── launcher/
+│   ├── ONI-Seed-Launcher.bat             # 一键写入数据源并启动 ONI-Trainer
+│   ├── ONI-Seed-Installer.exe            # 单文件安装包（约 35 KB）
+│   ├── installer/Installer.cs            # 安装包源码
+│   └── README.md
 ├── manifest.json                         # 分片索引与 SHA-256 校验清单（由机器人自动维护）
 ├── data/
 │   ├── .gitkeep
-│   └── <CLUSTER_PREFIX>.json.gz          # 按星群前缀分片存储的种子库（如 V-CER-C.json.gz / SNDST-C.json.gz）
+│   └── <CLUSTER_PREFIX>.json             # 按星群前缀分片存储的种子库（如 V-CER-C.json / SNDST-C.json）
 ├── scripts/
 │   └── merge_submission.py               # 纯标准库 Python3 校验 / 去重合并 / 重建 manifest 脚本
 ├── tests/
@@ -31,7 +36,7 @@ ONI-Seed-DB/
         └── tests.yml                     # 脚本单元测试
 ```
 
-> 分片一律以 `.json.gz` 形式存储，`manifest.json` 中的 `file` 与 `gzipFile` 都指向 gzip 文件；不再保留未压缩的 `.json` 副本。
+> 分片一律以未压缩的 `.json` 存储，`manifest.json` 中的 `file` 与 `sha256` 都对应明文文件。ONI-Trainer 下载分片后直接按 UTF-8 JSON 解析，不会解压 gzip，因此仓库不能只提供 `.json.gz`。
 
 ---
 
@@ -40,6 +45,14 @@ ONI-Seed-DB/
 1. 在 GitHub 上新建或 Fork 本模板仓库（例如 `你的用户名/ONI-Seed-DB`）。
 2. 进入仓库 **Settings → Actions → General → Workflow permissions**，勾选 **Read and write permissions**，保存。
 3. 在 `ONI-Trainer` 客户端点击「开局种子筛选 → 社区库 → 数据源设置」，填写仓库名 `owner/repo` 与分支 `main`（支持自定义镜像加速前缀）。
+
+---
+
+## 一键启动器
+
+`launcher/ONI-Seed-Launcher.bat` 会把本仓库的数据源写入 `%APPDATA%\ONITrainer\settings.ini`（只改 `SeedDbRepo` / `SeedDbBranch` / `SeedDbAutoPull` 三个键，并备份原文件），然后启动 ONI-Trainer。
+
+把 `ONI-Seed-Launcher.bat` 和 `ONI-Trainer.exe` 放同一目录，双击选 `1` 即可。详细说明见 [launcher/README.md](launcher/README.md)。
 
 ---
 
@@ -122,7 +135,7 @@ python3 scripts/merge_submission.py --repo-root . --rebuild-manifest
 
 ## 仓库体积维护
 
-分片以 gzip 快照提交，历史会随合并次数增长（gzip 文件没有增量 diff）。建议定期在维护窗口压缩历史：
+分片以 JSON 明文快照提交，Git 对 JSON 有较好的压缩与 delta，但历史仍会随合并次数增长。建议定期在维护窗口压缩历史：
 
 ```bash
 git checkout --orphan clean-main

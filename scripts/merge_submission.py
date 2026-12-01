@@ -4,7 +4,7 @@ ONI-Seed-DB Community Submission Validator & Merger.
 
 Pure Python 3 stdlib script executed by GitHub Actions (or locally for verification)
 to parse JSON seed submissions, validate schema/bounds/paths, deduplicate and merge
-into data/<CLUSTER_PREFIX>.json.gz, and atomically rebuild manifest.json with SHA-256 hashes.
+into data/<CLUSTER_PREFIX>.json, and atomically rebuild manifest.json with SHA-256 hashes.
 """
 
 import argparse
@@ -390,13 +390,13 @@ def load_cluster_seeds_from_disk(data_dir, prefix):
     jpath = safe_cluster_file(data_dir, prefix, ".json")
     gpath = safe_cluster_file(data_dir, prefix, ".json.gz")
     raw_bytes = None
-    if os.path.isfile(gpath):
-        with open(gpath, "rb") as f:
-            raw_bytes = gzip.decompress(f.read())
-    elif os.path.isfile(jpath):
-        # Legacy plain shard: only used until the next rebuild migrates it to .json.gz.
+    if os.path.isfile(jpath):
         with open(jpath, "rb") as f:
             raw_bytes = f.read()
+    elif os.path.isfile(gpath):
+        # Legacy gzip shard: used only until the next rebuild migrates it to .json.
+        with open(gpath, "rb") as f:
+            raw_bytes = gzip.decompress(f.read())
     if not raw_bytes:
         return [], False
     cdoc = json.loads(raw_bytes.decode("utf-8"))
@@ -452,12 +452,13 @@ def write_cluster_doc_atomic(path, cluster_doc):
     jpath = safe_cluster_file(data_dir, prefix, ".json")
     gpath = safe_cluster_file(data_dir, prefix, ".json.gz")
 
-    gz_bytes = gzip.compress(raw_bytes, compresslevel=6, mtime=0)
-    write_bytes_atomic(gpath, gz_bytes)
+    # ONI-Trainer parses downloaded shard bytes as UTF-8 JSON without decompressing,
+    # so the canonical on-disk format must stay plain JSON.
+    write_bytes_atomic(jpath, raw_bytes)
 
-    # Canonical storage is gzip-only; drop any legacy plain shard.
-    if os.path.isfile(jpath):
-        os.remove(jpath)
+    if os.path.isfile(gpath):
+        os.remove(gpath)
+    return raw_bytes
     return raw_bytes
 
 
@@ -634,33 +635,34 @@ def rebuild_manifest(repo_root):
         gpath = safe_cluster_file(data_dir, prefix, ".json.gz")
         bpath = safe_bad_file(repo_root, prefix)
 
-        # Migrate legacy plain shards to the canonical gzip form.
-        if os.path.isfile(jpath):
-            if not os.path.isfile(gpath):
+        # Migrate legacy gzip shards to the canonical plain form: the client reads
+        # downloaded bytes as UTF-8 JSON and does not decompress gzip.
+        if os.path.isfile(gpath):
+            if not os.path.isfile(jpath):
                 try:
-                    with open(jpath, "rb") as f:
-                        legacy_doc = json.loads(f.read().decode("utf-8"))
+                    with open(gpath, "rb") as f:
+                        legacy_doc = json.loads(gzip.decompress(f.read()).decode("utf-8"))
                     if isinstance(legacy_doc, dict) and isinstance(legacy_doc.get("seeds"), list):
                         legacy_doc.setdefault("schemaVersion", SCHEMA_VERSION)
                         legacy_doc["clusterPrefix"] = prefix
                         legacy_doc.setdefault("updatedAt", utc_now_iso())
-                        write_cluster_doc_atomic(gpath, legacy_doc)
+                        write_cluster_doc_atomic(jpath, legacy_doc)
                 except Exception as exc:
-                    raise ValueError(f"Failed to migrate legacy shard {jpath}: {exc}") from exc
+                    raise ValueError(f"Failed to migrate legacy gzip shard {gpath}: {exc}") from exc
             else:
-                os.remove(jpath)
+                os.remove(gpath)
 
         item = None
-        if os.path.isfile(gpath):
-            with open(gpath, "rb") as f:
-                gz_bytes = f.read()
-            gz_sha = hashlib.sha256(gz_bytes).hexdigest()
+        if os.path.isfile(jpath):
+            with open(jpath, "rb") as f:
+                raw_bytes = f.read()
+            raw_sha = hashlib.sha256(raw_bytes).hexdigest()
             prev = old_clusters.get(prefix) or {}
-            if prev.get("gzipSha256") == gz_sha and isinstance(prev.get("count"), int):
+            if prev.get("sha256") == raw_sha and isinstance(prev.get("count"), int):
                 cnt = prev["count"]
             else:
                 try:
-                    doc = json.loads(gzip.decompress(gz_bytes).decode("utf-8"))
+                    doc = json.loads(raw_bytes.decode("utf-8"))
                     seeds = doc.get("seeds") if isinstance(doc, dict) else None
                 except Exception:
                     seeds = None
@@ -670,12 +672,9 @@ def rebuild_manifest(repo_root):
             total += cnt
             item = {
                 "clusterPrefix": prefix,
-                "file": f"data/{prefix}.json.gz",
+                "file": f"data/{prefix}.json",
                 "count": cnt,
-                "sha256": gz_sha,
-                "gzipFile": f"data/{prefix}.json.gz",
-                "gzipSha256": gz_sha,
-                "gzipBytes": len(gz_bytes),
+                "sha256": raw_sha,
             }
 
         if os.path.isfile(bpath):
@@ -843,11 +842,11 @@ def merge_submission(repo_root, payload, author_override="", allow_bad_seeds=Fal
 
         existing_list.sort(key=lambda e: (safe_int(e.get("seed"), 0), clean_str(e.get("storyCode"), 24)))
         after_raw = cluster_bytes_for_compare(prefix, existing_list)
-        gz_path = safe_cluster_file(data_dir, prefix, ".json.gz")
+        jpath = safe_cluster_file(data_dir, prefix, ".json")
         if before_raw is None and not existing_list:
             # Every submitted entry was rejected and no shard existed yet.
             continue
-        if before_raw is not None and before_raw == after_raw and os.path.isfile(gz_path):
+        if before_raw is not None and before_raw == after_raw and os.path.isfile(jpath):
             # Nothing semantically changed: do not rewrite the shard or bump updatedAt.
             continue
         cluster_doc = {
@@ -896,7 +895,8 @@ def main():
     parser.add_argument("--test-json", help="Path to raw JSON submission file")
     parser.add_argument("--bad-seeds-json", help="Path to JSON bad-seed blacklist file")
     parser.add_argument("--author", default="", help="Override author name")
-    parser.add_argument("--gzip-only", action="store_true", help="Deprecated: shards are always stored as .json.gz")
+    parser.add_argument("--gzip-only", action="store_true",
+                        help="Deprecated and ignored: shards are stored as plain .json for client compatibility")
     parser.add_argument("--allow-bad-seeds", action="store_true",
                         help="Apply badSeeds blacklist entries (trusted submitters only)")
     parser.add_argument("--rebuild-manifest", action="store_true", help="Only rebuild manifest.json")
