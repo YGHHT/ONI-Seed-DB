@@ -6,12 +6,15 @@
 
 玩家点击「上传记录」即可将待上传种子一键打包（`[seed-db-gzip]` GZip + Base64 高压缩比格式）上传至本仓库的 GitHub Issues；仓库内的 GitHub Actions 机器人会自动完成**解压校验、坏数据过滤、按星群分片去重合并**，并实时更新 `manifest.json` 索引。其他玩家拉取同步后，在「开局种子筛选」中点击开始筛选时即可直接命中内存**毫秒级快速索引**，未命中时也会自动跳过已评估过的种子。
 
+变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+
 ---
 
 ## 目录结构
 
 ```text
 ONI-Seed-DB/
+├── CHANGELOG.md                          # 数据、脚本与工作流的变更记录
 ├── manifest.json                         # 分片索引与 SHA-256 校验清单（由机器人自动维护）
 ├── data/
 │   ├── .gitkeep
